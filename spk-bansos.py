@@ -1,12 +1,3 @@
-"""
-SELEKTA — Sistem Evaluasi Kelayakan & Transparansi Bantuan Sosial
-Metode: SAW (Simple Additive Weighting) & TOPSIS
-Arsitektur Single-File Python GUI (CustomTkinter + SQLite + Matplotlib + Pandas + FPDF2)
-
-Instalasi dependensi:
-pip install customtkinter matplotlib pandas openpyxl fpdf2 numpy
-"""
-
 import hashlib
 import math
 import os
@@ -58,7 +49,7 @@ class Theme:
 
     FONT_BODY = "Segoe UI"
     FONT_HEADING = "Bahnschrift"
-    FONT_FAMILY = FONT_BODY
+    FONT_FAMILY = FONT_BODY  # alias; gunakan FONT_BODY untuk teks biasa
 
 
 matplotlib.rcParams["font.family"] = Theme.FONT_BODY
@@ -746,6 +737,22 @@ class DatabaseManager:
             conn.execute("DELETE FROM sqlite_sequence WHERE name='alternatives'")
             conn.commit()
 
+    def delete_simulation_alternatives(self) -> int:
+        """Hapus hanya baris yang kodenya diawali 'ALT-' dan merupakan data simulasi (bukan data manual)."""
+        with self.connect() as conn:
+            cur = conn.cursor()
+            # Data simulasi selalu menggunakan kode ALT-NNN yang di-generate otomatis
+            # dan NIK-nya panjang 17 digit (awalan '12720' + 12 digit acak dari generator)
+            cur.execute(
+                "SELECT COUNT(*) FROM alternatives WHERE nik LIKE '12720%' AND length(nik) = 17"
+            )
+            count = cur.fetchone()[0]
+            cur.execute(
+                "DELETE FROM alternatives WHERE nik LIKE '12720%' AND length(nik) = 17"
+            )
+            conn.commit()
+            return count
+
     def get_settings(self) -> dict:
         with self.connect() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
@@ -1177,17 +1184,63 @@ class AlternativeFormModal(ctk.CTkToplevel):
         self.existing_data = existing_data
         self.is_edit = existing_data is not None
 
-        self.title("SELEKTA — Edit Data Calon Penerima" if self.is_edit else "SELEKTA — Tambah Data Calon Penerima Baru")
-        self.geometry("760x660")
+        edit_name = existing_data.get("name", "").strip() if existing_data else ""
+        modal_title = (
+            f"SELEKTA — Edit: {edit_name}" if (self.is_edit and edit_name)
+            else "SELEKTA — Edit Data Calon Penerima" if self.is_edit
+            else "SELEKTA — Tambah Data Calon Penerima Baru"
+        )
+        self.title(modal_title)
+        # Lebar adaptif: maks 760px atau 90% lebar layar, mana yang lebih kecil
+        screen_w = parent.winfo_screenwidth()
+        modal_w = min(760, max(680, int(screen_w * 0.90)))
+        self.geometry(f"{modal_w}x680")
         self.configure(fg_color=Theme.BG_MAIN)
-        self.resizable(False, False)
+        self.resizable(True, True)
+        self.minsize(640, 560)
         self.transient(parent)
         self.grab_set()
 
         self.inputs = {}
         self.score_badges = {}
+        self._initial_values: dict = {}  # snapshot nilai awal untuk deteksi perubahan
 
         self._build_ui(next_code)
+        # Simpan snapshot nilai awal setelah UI dibangun
+        self.after(50, self._snapshot_initial_values)
+
+    def _snapshot_initial_values(self):
+        self._initial_values = {k: v.get() for k, v in self.inputs.items()}
+        self._initial_values["__code__"] = self.ent_code.get()
+        self._initial_values["__nik__"] = self.ent_nik.get()
+        self._initial_values["__name__"] = self.ent_name.get()
+        self._initial_values["__alamat__"] = self.ent_alamat.get()
+
+    def _has_unsaved_changes(self) -> bool:
+        if not self._initial_values:
+            return False
+        if self.ent_code.get() != self._initial_values.get("__code__", ""):
+            return True
+        if self.ent_nik.get() != self._initial_values.get("__nik__", ""):
+            return True
+        if self.ent_name.get() != self._initial_values.get("__name__", ""):
+            return True
+        if self.ent_alamat.get() != self._initial_values.get("__alamat__", ""):
+            return True
+        return any(
+            self.inputs[k].get() != self._initial_values.get(k, "")
+            for k in self.inputs
+        )
+
+    def _on_cancel(self):
+        if self._has_unsaved_changes():
+            if not messagebox.askyesno(
+                "Batalkan Perubahan?",
+                "Anda memiliki perubahan yang belum disimpan.\nYakin ingin menutup dan membuang perubahan ini?",
+                parent=self,
+            ):
+                return
+        self.destroy()
 
     def _build_ui(self, next_code: str):
         header = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=0, border_width=1, border_color=Theme.BORDER)
@@ -1317,7 +1370,7 @@ class AlternativeFormModal(ctk.CTkToplevel):
 
         ctk.CTkButton(
             footer, text="Batal", width=110, fg_color="#E2E8F0", hover_color="#CBD5E1",
-            text_color=Theme.TEXT_DARK, font=(Theme.FONT_BODY, 12, "bold"), command=self.destroy
+            text_color=Theme.TEXT_DARK, font=(Theme.FONT_BODY, 12, "bold"), command=self._on_cancel
         ).pack(side="right", padx=(8, 20), pady=12)
 
         ctk.CTkButton(
@@ -1327,7 +1380,15 @@ class AlternativeFormModal(ctk.CTkToplevel):
         ).pack(side="right", padx=8, pady=12)
 
     def _refresh_badge(self, key: str):
-        raw = self.inputs[key].get()
+        raw = self.inputs[key].get().strip()
+        # Jangan tampilkan error sebelum user mengisi field apapun
+        if not raw or raw == "Pilih kategori":
+            self.score_badges[key].configure(
+                text="Isi nilai",
+                fg_color=Theme.BG_SUBTLE,
+                text_color=Theme.TEXT_MUTED,
+            )
+            return
         try:
             score = ScoringConverter.to_score(key, raw)
             self.score_badges[key].configure(
@@ -1337,7 +1398,7 @@ class AlternativeFormModal(ctk.CTkToplevel):
             )
         except ValueError:
             self.score_badges[key].configure(
-                text="Belum valid",
+                text="Tidak valid",
                 fg_color=Theme.DANGER_BG,
                 text_color=Theme.DANGER,
             )
@@ -1407,6 +1468,11 @@ class SPKBansosApp(ctk.CTk):
         self.active_page = "dashboard"
         self.nav_buttons = {}
         self.current_figures = []
+        # Widget pengaturan (hanya ada saat halaman settings aktif)
+        self.ent_inst = None
+        self.ent_prog = None
+        self.ent_quota = None
+        self.ent_min_sc = None
 
         self._configure_treeview_style()
         self.show_login_screen()
@@ -1599,7 +1665,7 @@ class SPKBansosApp(ctk.CTk):
             font=(Theme.FONT_FAMILY, 12, "bold"), text_color=Theme.TEXT_DARK, wraplength=195, justify="left"
         ).pack(anchor="w", padx=12, pady=(10, 2))
         ctk.CTkLabel(
-            user_card, text="Akun aktif",
+            user_card, text=f"@{self.current_user['username']}  •  Akun aktif",
             font=(Theme.FONT_BODY, 11), text_color=Theme.TEXT_MUTED
         ).pack(anchor="w", padx=12, pady=(0, 10))
 
@@ -1687,6 +1753,14 @@ class SPKBansosApp(ctk.CTk):
         ).pack(side="left", padx=5)
 
     def navigate_to(self, page_key: str):
+        # Periksa unsaved changes di halaman Pengaturan sebelum pindah
+        if self.active_page == "settings" and page_key != "settings":
+            if self._settings_has_unsaved_changes():
+                if not messagebox.askyesno(
+                    "Perubahan Belum Disimpan",
+                    "Anda memiliki pengaturan yang belum disimpan.\nYakin ingin meninggalkan halaman ini dan membuang perubahan?",
+                ):
+                    return
         self.active_page = page_key
         for fig in self.current_figures:
             plt.close(fig)
@@ -1737,17 +1811,33 @@ class SPKBansosApp(ctk.CTk):
         min_score = float(settings.get("min_score", 0.0))
         return SPKEngine.compute(criteria, alts, quota=quota, min_score=min_score)
 
+    def _settings_has_unsaved_changes(self) -> bool:
+        """Kembalikan True jika field pengaturan sudah diubah tapi belum disimpan."""
+        if self.ent_inst is None:
+            return False
+        try:
+            saved = self.db.get_settings()
+            if self.ent_inst.get().strip() != saved.get("institution", ""):
+                return True
+            if self.ent_prog.get().strip() != saved.get("program_name", ""):
+                return True
+            if self.ent_quota.get().strip() != saved.get("quota", "10"):
+                return True
+            if self.ent_min_sc.get().strip() != saved.get("min_score", "0.00"):
+                return True
+        except Exception:
+            pass
+        return False
+
     # --------------------------------------------------------------------------
     # MODUL 1: DASHBOARD UTAMA
     # --------------------------------------------------------------------------
     def _render_dashboard(self):
-        alts = self.db.get_alternatives()
-        settings = self.db.get_settings()
         res = self._run_spk()
 
         kpi_row = ctk.CTkFrame(self.content_area, fg_color="transparent")
         kpi_row.pack(fill="x", pady=(0, 14))
-        for col in range(4):
+        for col in range(3):
             kpi_row.columnconfigure(col, weight=1)
 
         top_saw_txt = "-"
@@ -1770,7 +1860,6 @@ class SPKBansosApp(ctk.CTk):
             agree_txt = f"{res['overlap_count']}/{res['effective_k']} ({res['agreement_pct']:.0f}%)"
 
         cards_data = [
-            ("Jumlah Warga", f"{len(alts)} warga", f"Kuota: {settings.get('quota', '10')} penerima", Theme.PRIMARY),
             ("Teratas • SAW", top_saw_txt, "Simple Additive Weighting", Theme.PRIMARY),
             ("Teratas • TOPSIS", top_topsis_txt, "Metode solusi ideal", Theme.SECONDARY),
             ("Kesepakatan Metode", agree_txt, f"Korelasi Spearman {rho_txt}", Theme.SUCCESS),
@@ -1778,7 +1867,7 @@ class SPKBansosApp(ctk.CTk):
 
         for idx, (title, value, sub, accent) in enumerate(cards_data):
             c = ctk.CTkFrame(kpi_row, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
-            c.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 6, 0 if idx == 3 else 6))
+            c.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 6, 0 if idx == 2 else 6))
             ctk.CTkLabel(c, text=title, font=(Theme.FONT_BODY, 12, "bold"), text_color=Theme.TEXT_MUTED).pack(
                 anchor="w", padx=16, pady=(15, 5)
             )
@@ -1924,12 +2013,13 @@ class SPKBansosApp(ctk.CTk):
             self.content_area, fg_color=Theme.BG_CARD, border_width=1, border_color=Theme.BORDER,
             segmented_button_fg_color="#E2E8F0", segmented_button_selected_color=Theme.PRIMARY,
             segmented_button_selected_hover_color=Theme.PRIMARY_HOVER,
-            segmented_button_unselected_color=Theme.TEXT_MUTED,
+            segmented_button_unselected_color="#64748B",
             segmented_button_unselected_hover_color="#475569",
+            segmented_button_font=(Theme.FONT_BODY, 11, "bold"),
             text_color=Theme.TEXT_WHITE
         )
         tabview.pack(fill="both", expand=True)
-        tab_edit = tabview.add("Bobot & Kriteria")
+        tab_edit = tabview.add("Bobot & Jenis")
         tab_guide = tabview.add("Aturan Skor 1–5")
 
         scroll = ctk.CTkScrollableFrame(tab_edit, fg_color="transparent")
@@ -1937,26 +2027,37 @@ class SPKBansosApp(ctk.CTk):
 
         header_row = ctk.CTkFrame(scroll, fg_color="#F1F5F9", corner_radius=8)
         header_row.pack(fill="x", pady=(0, 6))
-        for text, w in [("Kode", 60), ("Kriteria", 170), ("Bobot (%)", 110), ("Jenis", 140), ("Keterangan", 450)]:
-            ctk.CTkLabel(header_row, text=text, width=w, anchor="w", font=(Theme.FONT_FAMILY, 11, "bold"), text_color=Theme.TEXT_DARK).pack(
-                side="left", padx=8, pady=8
-            )
+        columns = [("Kode", 1, 90), ("Kriteria", 3, 220), ("Bobot (%)", 2, 150), ("Jenis", 2, 170)]
+        for col, (text, weight, minsize) in enumerate(columns):
+            header_row.grid_columnconfigure(col, weight=weight, minsize=minsize)
+            ctk.CTkLabel(
+                header_row, text=text, anchor="w",
+                font=(Theme.FONT_FAMILY, 11, "bold"), text_color=Theme.TEXT_DARK
+            ).grid(row=0, column=col, sticky="ew", padx=10, pady=8)
 
         self.crit_widgets = []
         for c in criteria:
             r = ctk.CTkFrame(scroll, fg_color=Theme.BG_SUBTLE, corner_radius=8)
             r.pack(fill="x", pady=3)
+            for col, (_text, weight, minsize) in enumerate(columns):
+                r.grid_columnconfigure(col, weight=weight, minsize=minsize)
 
-            ctk.CTkLabel(r, text=c["code"], width=60, anchor="w", font=(Theme.FONT_FAMILY, 12, "bold"), text_color=Theme.PRIMARY).pack(
-                side="left", padx=8, pady=8
-            )
-            ctk.CTkLabel(r, text=c["name"], width=170, anchor="w", font=(Theme.FONT_FAMILY, 12, "bold"), text_color=Theme.TEXT_DARK).pack(
-                side="left", padx=8, pady=8
-            )
+            ctk.CTkLabel(
+                r, text=c["code"], anchor="w", font=(Theme.FONT_FAMILY, 12, "bold"),
+                text_color=Theme.PRIMARY
+            ).grid(row=0, column=0, sticky="ew", padx=10, pady=8)
+            ctk.CTkLabel(
+                r, text=c["name"], anchor="w", font=(Theme.FONT_FAMILY, 12, "bold"),
+                text_color=Theme.TEXT_DARK
+            ).grid(row=0, column=1, sticky="ew", padx=10, pady=8)
 
             w_var = tk.StringVar(value=f"{c['weight']:.1f}")
-            ent_w = ctk.CTkEntry(r, textvariable=w_var, width=110, fg_color="#FFFFFF", border_color=Theme.BORDER, text_color=Theme.TEXT_DARK, font=(Theme.FONT_BODY, 12))
-            ent_w.pack(side="left", padx=8, pady=8)
+            ent_w = ctk.CTkEntry(
+                r, textvariable=w_var, width=110, fg_color="#FFFFFF",
+                border_color=Theme.BORDER, text_color=Theme.TEXT_DARK,
+                font=(Theme.FONT_BODY, 12)
+            )
+            ent_w.grid(row=0, column=2, sticky="ew", padx=10, pady=8)
             w_var.trace_add("write", lambda *_a: self._recalc_weight_indicator())
 
             t_var = tk.StringVar(value=c["ctype"])
@@ -1966,13 +2067,14 @@ class SPKBansosApp(ctk.CTk):
                 text_color=Theme.PRIMARY, dropdown_fg_color="#FFFFFF", dropdown_text_color=Theme.TEXT_DARK,
                 font=(Theme.FONT_BODY, 12)
             )
-            opt_t.pack(side="left", padx=8, pady=8)
+            opt_t.grid(row=0, column=3, sticky="ew", padx=10, pady=8)
 
-            d_var = tk.StringVar(value=c["description"])
-            ent_d = ctk.CTkEntry(r, textvariable=d_var, width=480, fg_color="#FFFFFF", border_color=Theme.BORDER, text_color=Theme.TEXT_DARK, font=(Theme.FONT_BODY, 12))
-            ent_d.pack(side="left", fill="x", expand=True, padx=8, pady=8)
-
-            self.crit_widgets.append({"code": c["code"], "w_var": w_var, "t_var": t_var, "d_var": d_var})
+            self.crit_widgets.append({
+                "code": c["code"],
+                "w_var": w_var,
+                "t_var": t_var,
+                "description": c["description"],
+            })
 
         self._recalc_weight_indicator()
 
@@ -1991,10 +2093,26 @@ class SPKBansosApp(ctk.CTk):
                 card, text=cdef["description"], font=(Theme.FONT_FAMILY, 11), text_color=Theme.TEXT_MUTED
             ).pack(anchor="w", padx=12, pady=(0, 6))
 
-            opts_text = "   •   ".join([f"{lbl} => Skor {sc}" for lbl, sc in cdef["options"]])
-            ctk.CTkLabel(
-                card, text=opts_text, font=(Theme.FONT_FAMILY, 11), text_color=Theme.TEXT_DARK, wraplength=980, justify="left"
-            ).pack(anchor="w", padx=12, pady=(0, 10))
+            opts_frame = ctk.CTkFrame(card, fg_color="transparent")
+            opts_frame.pack(anchor="w", padx=12, pady=(0, 10))
+            for lbl, sc in cdef["options"]:
+                row_opt = ctk.CTkFrame(opts_frame, fg_color="transparent")
+                row_opt.pack(anchor="w", pady=1)
+                ctk.CTkLabel(
+                    row_opt,
+                    text=f"Skor {sc}",
+                    width=52,
+                    font=(Theme.FONT_BODY, 11, "bold"),
+                    text_color=Theme.PRIMARY,
+                    anchor="e",
+                ).pack(side="left")
+                ctk.CTkLabel(
+                    row_opt,
+                    text=f"  —  {lbl}",
+                    font=(Theme.FONT_BODY, 11),
+                    text_color=Theme.TEXT_DARK,
+                    anchor="w",
+                ).pack(side="left")
 
     def _recalc_weight_indicator(self):
         total = 0.0
@@ -2027,7 +2145,7 @@ class SPKBansosApp(ctk.CTk):
                 "code": item["code"],
                 "weight": w,
                 "ctype": item["t_var"].get(),
-                "description": item["d_var"].get().strip(),
+                "description": item["description"],
             })
 
         if abs(total - 100.0) > 1e-4:
@@ -2074,7 +2192,7 @@ class SPKBansosApp(ctk.CTk):
         ctk.CTkButton(
             toolbar, text="+ Tambah Warga", width=130, fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER, text_color=Theme.TEXT_WHITE,
-            font=(Theme.FONT_FAMILY, 12, "bold"),
+            font=(Theme.FONT_BODY, 12, "bold"),
             command=self._open_add_alt_modal
         ).pack(side="right", padx=(6, 14), pady=12)
 
@@ -2082,6 +2200,12 @@ class SPKBansosApp(ctk.CTk):
             toolbar, text="Tambah 15 Data Simulasi", width=170, fg_color=Theme.SECONDARY,
             hover_color="#1D4ED8", text_color=Theme.TEXT_WHITE, font=(Theme.FONT_BODY, 12, "bold"),
             command=self._generate_dummy_action
+        ).pack(side="right", padx=6, pady=12)
+
+        ctk.CTkButton(
+            toolbar, text="Hapus Data Simulasi", width=150, fg_color=Theme.WARNING_BG,
+            hover_color="#FDE68A", text_color=Theme.WARNING, font=(Theme.FONT_BODY, 12, "bold"),
+            command=self._delete_simulation_action
         ).pack(side="right", padx=6, pady=12)
 
         sub_bar = ctk.CTkFrame(self.content_area, fg_color=Theme.BG_CARD, corner_radius=10, border_width=1, border_color=Theme.BORDER)
@@ -2216,6 +2340,20 @@ class SPKBansosApp(ctk.CTk):
         self._populate_alt_table()
         messagebox.showinfo("Generate Simulasi Berhasil", f"{added} data warga simulasi berhasil ditambahkan.")
 
+    def _delete_simulation_action(self):
+        if not messagebox.askyesno(
+            "Hapus Data Simulasi?",
+            "Hanya data yang digenerate otomatis (simulasi) yang akan dihapus.\nData warga yang diinput manual tidak terpengaruh. Lanjutkan?",
+        ):
+            return
+        removed = self.db.delete_simulation_alternatives()
+        self._update_top_badges()
+        self._populate_alt_table()
+        if removed:
+            messagebox.showinfo("Selesai", f"{removed} data simulasi berhasil dihapus.")
+        else:
+            messagebox.showinfo("Tidak Ada Data", "Tidak ditemukan data simulasi untuk dihapus.")
+
     def _export_alternatives_file(self):
         path = filedialog.asksaveasfilename(
             title="Ekspor Data Warga SELEKTA",
@@ -2317,16 +2455,17 @@ class SPKBansosApp(ctk.CTk):
             self.content_area, fg_color=Theme.BG_CARD, border_width=1, border_color=Theme.BORDER,
             segmented_button_fg_color="#E2E8F0", segmented_button_selected_color=Theme.PRIMARY,
             segmented_button_selected_hover_color=Theme.PRIMARY_HOVER,
-            segmented_button_unselected_color=Theme.TEXT_MUTED,
+            segmented_button_unselected_color="#64748B",
             segmented_button_unselected_hover_color="#475569",
+            segmented_button_font=(Theme.FONT_BODY, 11, "bold"),
             text_color=Theme.TEXT_WHITE
         )
         tabview.pack(fill="both", expand=True)
 
         t1 = tabview.add("1. Matriks X")
         t2 = tabview.add("2. SAW • Normalisasi")
-        t3 = tabview.add("3. TOPSIS • Normalisasi")
-        t4 = tabview.add("4. TOPSIS • Solusi Ideal")
+        t3 = tabview.add("3. TOPSIS • Normalisasi & Bobot")
+        t4 = tabview.add("4. TOPSIS • Jarak & Peringkat")
 
         c_codes = res["criteria_codes"]
         alts = res["results"]
@@ -2632,6 +2771,11 @@ class SPKBansosApp(ctk.CTk):
     # MODUL 7: PENGATURAN APLIKASI & BACKUP DATABASE
     # --------------------------------------------------------------------------
     def _render_settings(self):
+        # Reset referensi widget pengaturan (halaman baru, widget lama sudah dihapus)
+        self.ent_inst = None
+        self.ent_prog = None
+        self.ent_quota = None
+        self.ent_min_sc = None
         settings = self.db.get_settings()
 
         card = ctk.CTkFrame(self.content_area, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
