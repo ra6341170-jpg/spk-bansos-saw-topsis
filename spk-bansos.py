@@ -2242,20 +2242,20 @@ class SPKBansosApp(ctk.CTk):
         self.alt_tree = ttk.Treeview(table_card, columns=cols, show="headings", style="Soft.Treeview")
 
         headers_map = {
-            "id": ("ID", 42),
-            "code": ("Kode", 78),
-            "nik": ("NIK (disamarkan)", 125),
-            "name": ("Nama Lengkap", 175),
-            "c1": ("C1 Umur", 80),
-            "c2": ("C2 Kerja", 95),
-            "c3": ("C3 Kawin", 95),
-            "c4": ("C4 Pendapatan", 105),
-            "c5": ("C5 Desil", 85),
-            "c6": ("C6 Rumah", 95),
-            "c7": ("C7 Tanggungan", 95),
-            "c8": ("C8 Didik", 85),
-            "c9": ("C9 Aset", 85),
-            "c10": ("C10 Disabilitas", 95),
+            "id": ("ID", 36),
+            "code": ("Kode", 68),
+            "nik": ("NIK", 112),
+            "name": ("Nama", 132),
+            "c1": ("C1 Umur", 64),
+            "c2": ("C2 Kerja", 68),
+            "c3": ("C3 Kawin", 68),
+            "c4": ("C4 Pendapatan", 100),
+            "c5": ("C5 Desil", 68),
+            "c6": ("C6 Rumah", 72),
+            "c7": ("C7 Tanggungan", 116),
+            "c8": ("C8 Didik", 68),
+            "c9": ("C9 Aset", 68),
+            "c10": ("C10 Disabilitas", 100),
         }
         for col_id, (title, width) in headers_map.items():
             self.alt_tree.heading(col_id, text=title)
@@ -2474,7 +2474,7 @@ class SPKBansosApp(ctk.CTk):
         rows_x = [[a["code"], a["name"]] + [f"{int(v)}" for v in res["X"][i]] for i, a in enumerate(alts)]
         self._build_matrix_table(t1, cols_x, rows_x, "Matriks keputusan (X) • skor kriteria 1–5")
 
-        cols_saw = ["Kode", "Nama"] + c_codes + ["Skor SAW (Vi)", "Rank SAW"]
+        cols_saw = ["Kode", "Nama"] + c_codes + ["Skor SAW (Vi)", "Peringkat"]
         rows_saw = [
             [a["code"], a["name"]]
             + [f"{v:.4f}" for v in res["R_saw"][i]]
@@ -2501,7 +2501,7 @@ class SPKBansosApp(ctk.CTk):
             font=(Theme.FONT_FAMILY, 11, "bold"), text_color=Theme.DANGER
         ).pack(anchor="w", padx=12, pady=(2, 8))
 
-        cols_d = ["Kode", "Nama", "Jarak Ideal Positif (D+)", "Jarak Ideal Negatif (D-)", "Preferensi TOPSIS (Vi)", "Rank TOPSIS"]
+        cols_d = ["Kode", "Nama", "Jarak D+", "Jarak D-", "TOPSIS (Vi)", "Peringkat"]
         rows_d = [
             [a["code"], a["name"], f"{a['d_pos']:.5f}", f"{a['d_neg']:.5f}", f"{a['topsis_score']:.4f}", f"#{a['topsis_rank']}"]
             for a in alts
@@ -2517,7 +2517,18 @@ class SPKBansosApp(ctk.CTk):
 
         tree = ttk.Treeview(frame, columns=columns, show="headings", style="Soft.Treeview")
         for col in columns:
-            w = 165 if col == "Nama" else (155 if "Jarak" in col or "Preferensi" in col else 76)
+            if col == "Nama":
+                w = 150
+            elif col == "Kode":
+                w = 78
+            elif "Skor" in col or "Preferensi" in col or "TOPSIS (Vi)" in col:
+                w = 118
+            elif "Rank" in col or "Peringkat" in col:
+                w = 90
+            elif "Jarak" in col:
+                w = 105
+            else:
+                w = 68
             tree.heading(col, text=col)
             tree.column(col, width=w, anchor="w" if col == "Nama" else "center")
 
@@ -2583,7 +2594,7 @@ class SPKBansosApp(ctk.CTk):
 
         cols = ["Kode", "Nama", "SAW", "R.SAW", "TOPSIS", "R.TOP", "Selisih", "Status"]
         tree = ttk.Treeview(t_frame, columns=cols, show="headings", style="Soft.Treeview")
-        col_widths = {"Kode": 72, "Nama": 145, "SAW": 68, "R.SAW": 58, "TOPSIS": 68, "R.TOP": 58, "Selisih": 56, "Status": 165}
+        col_widths = {"Kode": 72, "Nama": 115, "SAW": 64, "R.SAW": 54, "TOPSIS": 68, "R.TOP": 54, "Selisih": 58, "Status": 112}
         for c in cols:
             tree.heading(c, text=c)
             tree.column(c, width=col_widths[c], anchor="w" if c in ("Nama", "Status") else "center")
@@ -2607,7 +2618,11 @@ class SPKBansosApp(ctk.CTk):
                     f"{r['topsis_score']:.4f}",
                     f"#{r['topsis_rank']:g}",
                     f"{r['rank_diff']:g}",
-                    r["status"],
+                    {
+                        "LAYAK PRIORITAS (Konsisten)": "Layak • 2 metode",
+                        "LAYAK PERTIMBANGAN (1 Metode)": "Layak • 1 metode",
+                        "TIDAK MASUK KUOTA": "Di luar kuota",
+                    }[r["status"]],
                 ],
             )
 
